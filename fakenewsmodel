@@ -1,0 +1,197 @@
+import pandas as pd
+import re
+import string
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.model_selection import train_test_split
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.naive_bayes import MultinomialNB
+from sklearn.metrics import confusion_matrix, classification_report, accuracy_score, roc_curve, roc_auc_score
+
+
+# LOAD DATA
+fake = pd.read_csv(r"C:\Users\acer\OneDrive\Desktop\Ai\fake.csv").dropna(subset=['title','text'])
+true = pd.read_csv(r"C:\Users\acer\OneDrive\Desktop\Ai\true.csv").dropna(subset=['title','text'])
+
+# CLASS DISTRIBUTION BEFORE MERGE
+
+before_counts = pd.DataFrame({
+    'Class': ['Fake', 'Real'],
+    'Count': [len(fake), len(true)]
+})
+
+plt.figure(figsize=(6,4))
+sns.barplot(x='Class', y='Count', data=before_counts)
+plt.title("Class Distribution (Before Merge)")
+plt.tight_layout()
+plt.show()
+
+
+# COMBINE TITLE AND TEXT
+
+fake['content'] = fake['title'].astype(str) + " " + fake['text'].astype(str)
+true['content'] = true['title'].astype(str) + " " + true['text'].astype(str)
+
+
+# WORD COUNT BEFORE CLEANING
+
+fake['word_count_before'] = fake['content'].apply(lambda x: len(str(x).split()))
+true['word_count_before'] = true['content'].apply(lambda x: len(str(x).split()))
+
+df_before = pd.concat([fake[['word_count_before']], true[['word_count_before']]], axis=0)
+
+plt.figure(figsize=(6,4))
+sns.histplot(df_before['word_count_before'], bins=50)
+plt.title("Word Count Distribution (Before Cleaning)")
+plt.xlabel("Number of Words")
+plt.ylabel("Number of Articles")
+plt.tight_layout()
+plt.show()
+
+# TEXT CLEANING FUNCTION
+
+def clean_text(text):
+    text = text.lower()
+    text = re.sub(r'https?://\S+|www\.\S+', '', text)
+    text = re.sub(r'<.*?>', '', text)
+    text = re.sub(r'[%s]' % re.escape(string.punctuation), '', text)
+    text = re.sub(r'\d+', '', text)
+    text = re.sub(r'\s+', ' ', text)
+    return text.strip()
+
+fake['cleaned_content'] = fake['content'].apply(clean_text)
+true['cleaned_content'] = true['content'].apply(clean_text)
+
+
+# WORD COUNT AFTER CLEANING
+
+fake['word_count_after'] = fake['cleaned_content'].apply(lambda x: len(x.split()))
+true['word_count_after'] = true['cleaned_content'].apply(lambda x: len(x.split()))
+
+df_after = pd.concat([fake[['word_count_after']], true[['word_count_after']]], axis=0)
+
+plt.figure(figsize=(6,4))
+sns.histplot(df_after['word_count_after'], bins=50)
+plt.title("Word Count Distribution (After Cleaning)")
+plt.xlabel("Number of Words")
+plt.ylabel("Number of Articles")
+plt.tight_layout()
+plt.show()
+
+
+# WORD COUNT COMPARISON
+
+comparison = pd.DataFrame({
+    "Stage": ["Before Cleaning", "After Cleaning"],
+    "Average Word Count": [
+        round(df_before['word_count_before'].mean(),1),
+        round(df_after['word_count_after'].mean(),1)
+    ]
+})
+
+print("\nAverage Word Count Comparison:")
+print(comparison)
+
+
+# LABELING & MERGING
+
+fake['label'] = 0
+true['label'] = 1
+
+df = pd.concat([fake[['cleaned_content','label']], true[['cleaned_content','label']]], axis=0)
+df = df.sample(frac=1, random_state=42).reset_index(drop=True)
+
+plt.figure(figsize=(6,4))
+sns.countplot(x='label', data=df)
+plt.xticks([0,1], ['Fake','Real'])
+plt.title("Class Distribution (After Merge & Shuffle)")
+plt.tight_layout()
+plt.show()
+
+
+# CLEANING EXAMPLES
+
+def snippet(text, char_limit=60):
+    sentence = re.split(r'[.!?]', text)[0]
+    return sentence[:char_limit] + "..." if len(sentence) > char_limit else sentence
+
+print("\n--- Cleaning Examples ---")
+for i in range(3):
+    before = snippet(fake['content'].iloc[i])
+    after = snippet(fake['cleaned_content'].iloc[i])
+    print(f"\nArticle {i+1} Before: {before}")
+    print(f"Article {i+1} After:  {after}")
+
+
+# FEATURE EXTRACTION (TF-IDF)
+
+X = df['cleaned_content']
+y = df['label']
+
+vectorizer = TfidfVectorizer(max_features=15000)
+X_vec = vectorizer.fit_transform(X)
+
+
+# TRAIN / VALIDATION / TEST SPLIT
+
+X_temp, X_test, y_temp, y_test = train_test_split(
+    X_vec, y, test_size=0.15, random_state=42, stratify=y)
+
+val_size = 0.15 / 0.85
+X_train, X_val, y_train, y_val = train_test_split(
+    X_temp, y_temp, test_size=val_size, random_state=42, stratify=y_temp)
+
+print("\nDataset Splits:")
+print(f"Training set:    {X_train.shape[0]} articles")
+print(f"Validation set:  {X_val.shape[0]} articles")
+print(f"Test set:        {X_test.shape[0]} articles")
+
+
+# TRAIN NAÏVE BAYES
+
+model = MultinomialNB(alpha=1.0)
+model.fit(X_train, y_train)
+
+
+# EVALUATION
+
+y_pred = model.predict(X_test)
+
+print("\nClassification Report:\n")
+print(classification_report(y_test, y_pred, target_names=['Fake','Real']))
+print("Accuracy:", accuracy_score(y_test, y_pred))
+
+
+# CONFUSION MATRIX
+
+cm = confusion_matrix(y_test, y_pred)
+
+plt.figure(figsize=(6,5))
+sns.heatmap(cm, annot=True, fmt='d', cmap='Blues',
+            xticklabels=['Fake','Real'],
+            yticklabels=['Fake','Real'])
+plt.title('Confusion Matrix')
+plt.xlabel('Predicted')
+plt.ylabel('Actual')
+plt.tight_layout()
+plt.show()
+
+
+# ROC CURVE
+
+y_prob = model.predict_proba(X_test)[:,1]
+
+fpr, tpr, thresholds = roc_curve(y_test, y_prob)
+auc_score = roc_auc_score(y_test, y_prob)
+
+plt.figure(figsize=(6,5))
+plt.plot(fpr, tpr, color='darkorange', label=f'ROC curve (AUC = {auc_score:.3f})')
+plt.plot([0,1], [0,1], color='navy', linestyle='--')  
+plt.xlabel('False Positive Rate')
+plt.ylabel('True Positive Rate')
+plt.title('ROC Curve - Fake News Detection')
+plt.legend(loc='lower right')
+plt.tight_layout()
+plt.show()
+
+print(f"ROC AUC Score: {auc_score:.3f}")
